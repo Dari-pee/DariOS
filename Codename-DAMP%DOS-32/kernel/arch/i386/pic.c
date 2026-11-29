@@ -18,7 +18,7 @@ void pic_init(void)
     outb(PIC2_COMMAND, 0x11);
     outb(PIC1_DATA, 0x20); /* IRQ0-7 -> vectors 32-39 */
     outb(PIC2_DATA, 0x28); /* IRQ8-15 -> vectors 40-47 */
-    outb(PIC1_DATA, 0x04); /* slave connected to master IRQ2 */
+    outb(PIC1_DATA, 0x04);
     outb(PIC2_DATA, 0x02);
     outb(PIC1_DATA, 0x01); /* 8086 mode */
     outb(PIC2_DATA, 0x01);

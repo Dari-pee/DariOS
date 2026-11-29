@@ -8,6 +8,9 @@
 #include "ff.h"
 #include "proapi.h"
 #include "timer.h"
+#include "rtc.h"
+#include <stdlib.h>
+#include "speaker.h"
 
 #define PROGRAM_BASE 0x400000u
 #define PROGRAM_MAX  (1024u * 1024u)
@@ -16,9 +19,48 @@
 #define USER_DIR     "0:/USER/"
 #define USER_EXT     ".BIN"
 #define EDITOR_CAPACITY 4096u
+#define NOTE_C 262
+#define NOTE_D 294
+#define NOTE_E 330
+#define NOTE_F 349
+#define NOTE_G 392
 
 #define ELF_PT_LOAD 1
 #define ELF_PF_X    1
+
+#define REST     0
+#define NOTE_C4  262
+#define NOTE_CS4 277
+#define NOTE_D4  294
+#define NOTE_DS4 311
+#define NOTE_E4  330
+#define NOTE_F4  349
+#define NOTE_FS4 370
+#define NOTE_G4  392
+#define NOTE_GS4 415
+#define NOTE_A4  440
+#define NOTE_AS4 466
+#define NOTE_B4  494
+#define NOTE_C5  523
+#define NOTE_D5  587
+#define NOTE_E5  659
+#define NOTE_F5  698
+#define NOTE_G5  784
+#define NOTE_A5  880
+
+struct note {
+    uint16_t freq;
+    uint16_t ms;
+};
+
+static void play_song(const struct note *song, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        speaker_beep(song[i].freq, song[i].ms - 20);
+        timer_sleep_ms(20);
+    }
+}
+
+#define PLAY(song) play_song(song, sizeof(song) / sizeof((song)[0]))
 
 struct elf32_header {
     unsigned char ident[16];
@@ -49,6 +91,39 @@ struct elf32_program_header {
 } __attribute__((packed));
 
 static struct proapi api;
+
+static const struct note twinkle[] = {
+    {NOTE_C4,400},{NOTE_C4,400},{NOTE_G4,400},{NOTE_G4,400},{NOTE_A4,400},{NOTE_A4,400},{NOTE_G4,800},
+    {NOTE_F4,400},{NOTE_F4,400},{NOTE_E4,400},{NOTE_E4,400},{NOTE_D4,400},{NOTE_D4,400},{NOTE_C4,800},
+    {NOTE_G4,400},{NOTE_G4,400},{NOTE_F4,400},{NOTE_F4,400},{NOTE_E4,400},{NOTE_E4,400},{NOTE_D4,800},
+    {NOTE_G4,400},{NOTE_G4,400},{NOTE_F4,400},{NOTE_F4,400},{NOTE_E4,400},{NOTE_E4,400},{NOTE_D4,800},
+    {NOTE_C4,400},{NOTE_C4,400},{NOTE_G4,400},{NOTE_G4,400},{NOTE_A4,400},{NOTE_A4,400},{NOTE_G4,800},
+    {NOTE_F4,400},{NOTE_F4,400},{NOTE_E4,400},{NOTE_E4,400},{NOTE_D4,400},{NOTE_D4,400},{NOTE_C4,800},
+};
+
+static const struct note ode[] = {
+    {NOTE_E4,400},{NOTE_E4,400},{NOTE_F4,400},{NOTE_G4,400},
+    {NOTE_G4,400},{NOTE_F4,400},{NOTE_E4,400},{NOTE_D4,400},
+    {NOTE_C4,400},{NOTE_C4,400},{NOTE_D4,400},{NOTE_E4,400},
+    {NOTE_E4,600},{NOTE_D4,200},{NOTE_D4,800},
+
+    {NOTE_E4,400},{NOTE_E4,400},{NOTE_F4,400},{NOTE_G4,400},
+    {NOTE_G4,400},{NOTE_F4,400},{NOTE_E4,400},{NOTE_D4,400},
+    {NOTE_C4,400},{NOTE_C4,400},{NOTE_D4,400},{NOTE_E4,400},
+    {NOTE_D4,600},{NOTE_C4,200},{NOTE_C4,800},
+};  
+
+static const struct note jingle[] = {
+    {NOTE_E, 240}, {NOTE_E, 240}, {NOTE_E, 480},
+    {NOTE_E, 240}, {NOTE_E, 240}, {NOTE_E, 480},
+    {NOTE_E, 240}, {NOTE_G, 240}, {NOTE_C, 360}, {NOTE_D, 120},
+    {NOTE_E, 960},
+
+    {NOTE_F, 240}, {NOTE_F, 240}, {NOTE_F, 360}, {NOTE_F, 120},
+    {NOTE_F, 240}, {NOTE_E, 240}, {NOTE_E, 240}, {NOTE_E, 120}, {NOTE_E, 120},
+    {NOTE_G, 240}, {NOTE_G, 240}, {NOTE_F, 240}, {NOTE_D, 240},
+    {NOTE_C, 960},
+};
 
 static int resolve_mount_path(const char *input, char *output, size_t output_size)
 {
@@ -158,7 +233,7 @@ static FRESULT load_elf(FIL *file, uint32_t file_size, uint32_t *entry_out)
 
 static void cmd_help(char *args) {
     (void)args;
-    printf("Commands: about, cd [directory], clear, echo <text>, help, ls [directory], pwd, cat <file>, write <file> <text>, edit <file>, exec <file.bin|file.elf>, mkdir <directory>, rm <path>, mv <source> <destination>\n");
+    printf("Commands: about, cd [directory], clear, echo <text>, help, ls [directory], pwd, cat <file>, write <file> <text>, edit <file>, exec <file.bin|file.elf>, mkdir <directory>, rm <path>, mv <source> <destination>, date, beep, jingle, twinkle, ode\n");
     printf("If you are Running a Program, Make sure to change your Directory to User, Using cd user. Then run exec <filename> to run the file.\n");
 }
 
@@ -332,6 +407,21 @@ static void cmd_rm(char *args) {
     }
 }
 
+static void cmd_ode(char *args) {
+    (void)args;
+    PLAY(ode);
+}
+
+static void cmd_jingle(char *args) {
+    (void)args;
+    PLAY(jingle);
+}
+
+static void cmd_twinkle(char *args) {
+    (void)args;
+    PLAY(twinkle);
+}
+
 static const char *fr_text(FRESULT r)
 {
     static const char *names[] = {
@@ -375,6 +465,21 @@ static int build_move_target(const char *src, const char *dst, int dst_is_dir,
 
     out[pos] = '\0';
     return 1;
+}
+
+static void cmd_sleep(char *args)
+{
+    int seconds = atoi(args);
+    if (args == NULL || *args == '\0') {
+        printf("Usage: sleep <duration>\n");
+        return;
+    }
+    if (seconds <= 0) {
+        printf("sleep: please give a positive number of seconds\n");
+        return;
+    }
+    timer_sleep_ms((uint32_t)seconds * 1000u);
+    printf("Sucessfully done.\n");
 }
 
 static void cmd_mv(char *args)
@@ -639,6 +744,17 @@ static void cmd_exec(char *args)
     printf("\nexec: program returned\n");
 }
 
+static void cmd_beep(char *args) {
+    (void)args;
+    speaker_beep(440, 300);
+}
+
+static void cmd_date(char *args) {
+    struct rtc_time t;
+    rtc_read(&t);
+    printf("RTC: 20%u-%u-%u %u:%u:%u\n", t.year, t.mon, t.day, t.hour, t.min, t.sec);
+}
+
 static void cmd_cat(char *args) {
     FIL file;
     FRESULT res;
@@ -725,8 +841,8 @@ static void cmd_echo(char *args) {
     printf("%s\n", args ? args : "");
 }
 
-static const char *command_names[] = { "help", "about", "cd", "clear", "echo", "ls", "pwd", "cat", "write", "edit", "exec", "mkdir", "rm", "mv" };
-static void (*const command_funcs[])(char *) = { cmd_help, cmd_about, cmd_cd, cmd_clear, cmd_echo, cmd_ls, cmd_pwd, cmd_cat, cmd_write, cmd_edit, cmd_exec, cmd_mkdir, cmd_rm, cmd_mv };
+static const char *command_names[] = { "help", "about", "cd", "clear", "echo", "ls", "pwd", "cat", "write", "edit", "exec", "mkdir", "rm", "mv", "date", "sleep", "beep", "jingle", "twinkle", "ode" };
+static void (*const command_funcs[])(char *) = { cmd_help, cmd_about, cmd_cd, cmd_clear, cmd_echo, cmd_ls, cmd_pwd, cmd_cat, cmd_write, cmd_edit, cmd_exec, cmd_mkdir, cmd_rm, cmd_mv, cmd_date, cmd_sleep, cmd_beep, cmd_jingle, cmd_twinkle, cmd_ode };
 #define NUM_COMMANDS (sizeof(command_names) / sizeof(command_names[0]))
 
 void shell_run(void) {
@@ -764,4 +880,3 @@ void shell_run(void) {
             printf("Unknown command: %s\n", input);
     }
 }
-// 677777

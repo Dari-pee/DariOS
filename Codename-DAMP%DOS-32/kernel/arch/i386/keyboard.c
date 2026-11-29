@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include "pic.h"
 #include "idt.h"
+#include "usb_msc.h"
 
 static inline uint8_t inb(uint16_t port)
 {
@@ -98,6 +99,10 @@ static const char keymap[2][128] = {
 
 char keyboard_getchar(void)
 {
+        int usb_char = usb_hid_keyboard_getchar();
+        if (usb_char)
+            return (char)usb_char;
+
         uint8_t scancode;
 
         while (kbd_pop(&scancode))

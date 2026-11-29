@@ -5,7 +5,6 @@
 #include "timer.h"
 #include "usb_msc.h"
 
-/* Minimal EHCI + USB Mass Storage Bulk-Only Transport (BOT), LUN 0. */
 #define PCI_CLASS_SERIAL 0x0C
 #define PCI_SUBCLASS_USB 0x03
 #define PCI_PROGIF_EHCI  0x20
@@ -18,12 +17,15 @@
 #define EHCI_USBCMD      0x00
 #define EHCI_USBSTS      0x04
 #define EHCI_ASYNCLIST   0x18
+#define EHCI_PERIODIC    0x14
 #define EHCI_CONFIGFLAG  0x40
 #define EHCI_PORTSC      0x44
 #define CMD_RUN          (1u << 0)
 #define CMD_RESET        (1u << 1)
+#define CMD_PERIODIC     (1u << 4)
 #define CMD_ASYNC        (1u << 5)
 #define STS_HALTED       (1u << 12)
+#define STS_PERIODIC     (1u << 14)
 #define PORT_CONNECT     (1u << 0)
 #define PORT_ENABLE      (1u << 2)
 #define PORT_RESET       (1u << 8)
@@ -89,10 +91,22 @@ static uint32_t bot_tag;
 static uint32_t sector_count;
 static uint32_t sector_size;
 static uint8_t active;
+static uint8_t hid_keyboard_active;
+static uint8_t hid_ep;
+static uint8_t hid_iface;
+static uint16_t hid_mps;
+static uint8_t hid_toggle;
+static uint8_t hid_prev[8];
+static uint8_t hid_report[8] __attribute__((aligned(32)));
+static char hid_keys[32];
+static uint8_t hid_head, hid_tail, hid_caps;
 
 static ehci_qh_t async_qh __attribute__((aligned(32)));
 static ehci_qh_t transfer_qh __attribute__((aligned(32)));
 static ehci_qtd_t transfer_tds[3] __attribute__((aligned(32)));
+static ehci_qh_t hid_qh __attribute__((aligned(32)));
+static ehci_qtd_t hid_td __attribute__((aligned(32)));
+static uint32_t periodic_frame_list[1024] __attribute__((aligned(4096)));
 static uint8_t io_buffer[4096] __attribute__((aligned(4096)));
 static bot_cbw_t cbw __attribute__((aligned(32)));
 static bot_csw_t csw __attribute__((aligned(32)));
@@ -334,6 +348,25 @@ static int ctrl(uint8_t type, uint8_t request, uint16_t value, uint16_t index,
     return control_transfer(device_address, 64, &setup, data, length);
 }
 
+static int hid_periodic_start(void)
+{
+    for (int i = 0; i < 1024; i++)
+        periodic_frame_list[i] = ((uint32_t)(uintptr_t)&hid_qh & ~0x1Fu) | QH_LINK_TYPE;
+    hid_qh.horizontal = QTD_TERMINATE;
+    hid_qh.endpoint = (device_address & 0x7Fu) |
+        ((uint32_t)(hid_ep & 0x0Fu) << 8) | (1u << 14) | (2u << 12) |
+        ((uint32_t)hid_mps << 16);
+    /* High-speed interrupt endpoint: poll once per frame. */
+    hid_qh.endpoint_caps = 1u;
+    hid_qh.current = 0;
+    hid_qh.next = QTD_TERMINATE;
+    hid_qh.alternate = QTD_TERMINATE;
+    hid_qh.token = 0;
+    mmio_write32(EHCI_PERIODIC, (uint32_t)(uintptr_t)periodic_frame_list);
+    mmio_write32(EHCI_USBCMD, mmio_read32(EHCI_USBCMD) | CMD_PERIODIC);
+    return wait_mask(EHCI_USBSTS, STS_PERIODIC, STS_PERIODIC);
+}
+
 static int enumerate_storage(void)
 {
     uint8_t device_desc[18] __attribute__((aligned(16)));
@@ -362,9 +395,12 @@ static int enumerate_storage(void)
         return -7;
 
     uint8_t iface = 0xFF;
+    uint8_t keyboard_iface = 0xFF, keyboard_ep = 0;
+    uint16_t keyboard_mps = 0;
     ep_in = ep_out = 0;
     bulk_mps = 0;
     int collecting_msc = 0;
+    int collecting_keyboard = 0;
     for (uint16_t off = 0; off + 2 <= total;) {
         uint8_t len = config[off], type = config[off + 1];
         if (len < 2 || off + len > total)
@@ -372,8 +408,12 @@ static int enumerate_storage(void)
         if (type == 4 && len >= 9) {
             collecting_msc = config[off + 5] == 8 && config[off + 6] == 6 &&
                              config[off + 7] == 0x50;
+            collecting_keyboard = config[off + 5] == 3 && config[off + 6] == 1 &&
+                                  config[off + 7] == 1;
             if (collecting_msc)
                 iface = config[off + 2];
+            if (collecting_keyboard)
+                keyboard_iface = config[off + 2];
         } else if (type == 5 && len >= 7 && collecting_msc &&
                    (config[off + 3] & 3u) == 2u) {
             uint8_t address = config[off + 2];
@@ -381,14 +421,36 @@ static int enumerate_storage(void)
             if (address & 0x80u) ep_in = address;
             else ep_out = address;
             if (mps > bulk_mps) bulk_mps = mps;
+        } else if (type == 5 && len >= 7 && collecting_keyboard &&
+                   (config[off + 3] & 3u) == 3u && (config[off + 2] & 0x80u)) {
+            uint16_t mps = (uint16_t)(config[off + 4] | (config[off + 5] << 8)) & 0x7FFu;
+            if (mps >= 8) {
+                keyboard_ep = config[off + 2];
+                keyboard_mps = mps;
+            }
         }
         off += len;
     }
-    if (iface == 0xFF || !ep_in || !ep_out || !bulk_mps)
-        return -9;
-
     if (ctrl(0, 9, config[5], 0, 0, 0) < 0)
         return -10;
+    if (keyboard_iface != 0xFF && keyboard_ep && keyboard_mps) {
+        if (ctrl(0x01, 11, 0, keyboard_iface, 0, 0) < 0)
+            return -11;
+        hid_iface = keyboard_iface;
+        hid_ep = keyboard_ep;
+        hid_mps = keyboard_mps;
+        if (ctrl(0x21, 0x0B, 0, hid_iface, 0, 0) < 0 || /* SET_PROTOCOL boot */
+            ctrl(0x21, 0x0A, 0, hid_iface, 0, 0) < 0)   /* SET_IDLE */
+            return -12;
+        hid_toggle = hid_caps = hid_head = hid_tail = 0;
+        for (int i = 0; i < 8; i++) hid_prev[i] = 0;
+        if (hid_periodic_start() < 0)
+            return -13;
+        hid_keyboard_active = 1;
+        return 1;
+    }
+    if (iface == 0xFF || !ep_in || !ep_out || !bulk_mps)
+        return -9;
     if (ctrl(0x01, 11, 0, iface, 0, 0) < 0) /* SET_INTERFACE alt 0 */
         return -11;
     in_toggle = out_toggle = 0;
@@ -478,6 +540,7 @@ static int storage_initialize(void)
 int usb_msc_init(void)
 {
     active = 0;
+    hid_keyboard_active = 0;
     if (controller_start() < 0)
         return -1;
     printf("EHCI: %u root port(s)\n", port_count);
@@ -501,6 +564,10 @@ int usb_msc_init(void)
         if (!(v & PORT_ENABLE))
             continue; /* Full/low-speed devices belong to EHCI companion controllers. */
         int er = enumerate_storage();
+        if (er == 1) {
+            printf("EHCI: USB HID boot keyboard ready\n");
+            return 1;
+        }
         if (er == 0) er = storage_initialize();
         if (er == 0) {
             active = 1;
@@ -514,6 +581,107 @@ int usb_msc_init(void)
 }
 
 int usb_msc_present(void) { return active; }
+
+int usb_hid_keyboard_present(void) { return hid_keyboard_active; }
+
+static void hid_push(char c)
+{
+    uint8_t next = (uint8_t)((hid_head + 1u) % sizeof(hid_keys));
+    if (next != hid_tail) {
+        hid_keys[hid_head] = c;
+        hid_head = next;
+    }
+}
+
+static char hid_translate(uint8_t usage, int shift)
+{
+    static const char letters[] = "abcdefghijklmnopqrstuvwxyz";
+    static const char digits[] = "1234567890";
+    static const char shifted_digits[] = "!@#$%^&*()";
+    if (usage >= 4 && usage <= 29) {
+        char c = letters[usage - 4];
+        if (shift != !!hid_caps) c = (char)(c - 'a' + 'A');
+        return c;
+    }
+    if (usage >= 30 && usage <= 39)
+        return shift ? shifted_digits[usage - 30] : digits[usage - 30];
+    switch (usage) {
+    case 40: return '\n';
+    case 41: return 27;
+    case 42: return '\b';
+    case 43: return '\t';
+    case 44: return ' ';
+    case 45: return shift ? '_' : '-';
+    case 46: return shift ? '+' : '=';
+    case 47: return shift ? '{' : '[';
+    case 48: return shift ? '}' : ']';
+    case 49: return shift ? '|' : '\\';
+    case 50: return shift ? '~' : '#';
+    case 51: return shift ? ':' : ';';
+    case 52: return shift ? '"' : '\'';
+    case 53: return shift ? '~' : '`';
+    case 54: return shift ? '<' : ',';
+    case 55: return shift ? '>' : '.';
+    case 56: return shift ? '?' : '/';
+    default: return 0;
+    }
+}
+
+static void hid_keyboard_report(const uint8_t *report)
+{
+    int shift = (report[0] & 0x22u) != 0;
+    for (int i = 2; i < 8; i++) {
+        uint8_t usage = report[i];
+        if (usage < 4) continue;
+        int was_down = 0;
+        for (int j = 2; j < 8; j++)
+            if (hid_prev[j] == usage) was_down = 1;
+        if (was_down) continue;
+        if (usage == 57) {
+            hid_caps ^= 1u;
+            continue;
+        }
+        char c = hid_translate(usage, shift);
+        if (c) hid_push(c);
+    }
+    for (int i = 0; i < 8; i++) hid_prev[i] = report[i];
+}
+
+int usb_hid_keyboard_getchar(void)
+{
+    if (!hid_keyboard_active) return 0;
+
+    if (hid_td.token & QTD_ACTIVE) {
+        uint32_t token = hid_td.token;
+        if (token & (QTD_HALTED | QTD_DATABUFERR | QTD_BABBLE | QTD_XACTERR)) {
+            hid_qh.next = QTD_TERMINATE;
+            hid_td.token = 0;
+            return 0;
+        }
+        return 0;
+    }
+
+    if (hid_td.token != 0) {
+        uint32_t token = hid_td.token;
+        uint32_t remaining = (token >> 16) & 0x7FFFu;
+        if (remaining == 0) {
+            hid_keyboard_report(hid_report);
+            hid_toggle ^= 1u;
+        }
+    }
+
+    qtd_prepare(&hid_td, QTD_TERMINATE, QTD_PID_IN, hid_toggle,
+                hid_report, 8, 1);
+    hid_qh.current = 0;
+    hid_qh.alternate = QTD_TERMINATE;
+    hid_qh.token = 0;
+    hid_qh.next = (uint32_t)(uintptr_t)&hid_td;
+
+    if (hid_head == hid_tail) return 0;
+    char c = hid_keys[hid_tail];
+    hid_tail = (uint8_t)((hid_tail + 1u) % sizeof(hid_keys));
+    return (unsigned char)c;
+}
 
 static int rw(uint32_t lba, uint8_t count, void *buffer, int write)
 {
