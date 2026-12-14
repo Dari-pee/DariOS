@@ -4,6 +4,9 @@ ty claude for troubleshooting my errors, and i PROMISE this isnt AI
 ty OSDEV and ty DAEDELUS community  
 some thanks to nanobyte aswell
 
+
+# jmp $ my beloved
+
 # MORE   
 DOS uses the FAT32 Filesystem  
 i changed from FAT12 to FAT32 since FAT12 sucked  
