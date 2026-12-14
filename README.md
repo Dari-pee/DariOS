@@ -14,7 +14,7 @@ The reason i started this OS is because i wanted something special
 I wanted something Special other than linux  
 Every other OS wants to be Linux  
 How come Theres no OS from scratch that doesnt wanna be like linux?  
-When you built an OS, You built it cz its Yours  
+I wanted to build something from scratch and thats Genuinely mine, and i havent lost any of those Achivements  
 Its not his or whoevers. Its yours  
 I built an OS Thats mine  
 create yours too :)  
