@@ -16,7 +16,7 @@ struct idt_ptr {
 
 struct interrupt_frame;
 
-#define IDT_ENTRIES 48
+#define IDT_ENTRIES 256
 #define KERNEL_CODE_SEG 0x08
 
 static struct idt_entry idt[IDT_ENTRIES];
@@ -40,6 +40,13 @@ static void idt_set_gate(int num, uint32_t handler)
     idt[num].selector    = KERNEL_CODE_SEG;
     idt[num].zero        = 0;
     idt[num].type_attr   = 0x8E;
+}
+
+static inline uint32_t read_cr2(void)
+{
+    uint32_t cr2;
+    __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
+    return cr2;
 }
 
 static void exception_panic(int num, unsigned long error_code, int has_error_code)

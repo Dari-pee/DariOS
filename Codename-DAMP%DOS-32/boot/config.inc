@@ -3,9 +3,20 @@ STAGE2_LBA      equ 1
 STAGE2_SECTORS  equ 16
 KERNEL_LBA      equ STAGE2_LBA + STAGE2_SECTORS
 KERNEL_ADDR     equ 0x10000
+BLOB_LBA      equ KERNEL_LBA + KERNEL_SECTORS   ; blob (init.cpio) sits right after the kernel
+%ifndef BLOB_SECTORS
+BLOB_SECTORS  equ 256                           ; default 128 KB; tools/mkcpio.py prints the exact value
+%endif
+%if BLOB_SECTORS > 256
+  %error "BLOB_SECTORS > 256: stage2 stages the blob at BLOB_BUF (0x60000-0x7FFFF), so 128 KB max"
+%endif
+BLOB_ADDR     equ 0x100000
+BLOB_BUF      equ 0x60000
+BLOB_CHUNK    equ 32
+BLOB_END      equ (BLOB_ADDR + BLOB_SECTORS*512 + 0xFFF) & 0xFFFFF000
 
 %ifndef KERNEL_SECTORS
-KERNEL_SECTORS  equ 64
+KERNEL_SECTORS equ 85
 %endif
 
 RAMTEST_MAX_MB      equ 128
@@ -37,7 +48,9 @@ BI_VENDOR       equ BOOTINFO_ADDR + 76      ; 12 bytes, not NUL-terminated
 BI_FEAT_EDX     equ BOOTINFO_ADDR + 88
 BI_FEAT_ECX     equ BOOTINFO_ADDR + 92
 BI_EXT_EDX      equ BOOTINFO_ADDR + 96
-BI_SIZE         equ 100
+BI_SIZE         equ 108
+BI_BLOBADDR     equ BOOTINFO_ADDR + 100
+BI_BLOBSIZE     equ BOOTINFO_ADDR + 104
 
 BIF_A20         equ 1       ; A20 line enabled
 BIF_E820        equ 2       ; memory map came from BIOS E820 (else synthesized)

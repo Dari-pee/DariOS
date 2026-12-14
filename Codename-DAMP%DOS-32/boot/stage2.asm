@@ -74,6 +74,11 @@ stage2_start:
     mov si, s_kernel
     call puts16
     call load_kernel
+    mov si, s_blob
+    call puts16
+    call load_blob
+    mov dword [BI_BLOBADDR], BLOB_ADDR
+    mov dword [BI_BLOBSIZE], BLOB_SECTORS * 512
     mov si, s_ok
     call puts16
     mov si, s_pm
@@ -128,6 +133,38 @@ load_kernel:
 
 ; A20 gate. Returns AX=1 if enabled, 0 if all methods failed.
 ; Methods: already on BIOS INT 15h and fast gate (port 0x92)
+
+load_blob:
+    pusha
+
+    ; Load the padded initramfs archive into the low-memory staging buffer.
+    ; BLOB_BUF must be below conventional-memory video/ROM space.
+    mov ax, BLOB_BUF >> 4
+    mov es, ax
+    xor bx, bx
+
+    mov eax, BLOB_LBA
+    mov cx, BLOB_SECTORS
+
+.blob_sector:
+    call read_sector
+    inc eax
+
+    ; Advance ES:BX by one 512-byte sector. When BX wraps,
+    ; advance ES by 64 KiB to keep the physical address contiguous.
+    add bx, 512
+    jnc .blob_no_wrap
+    mov dx, es
+    add dx, 0x1000
+    mov es, dx
+
+.blob_no_wrap:
+    loop .blob_sector
+
+    xor ax, ax
+    mov es, ax
+    popa
+    ret
 
 enable_a20:
     call a20_check
@@ -504,9 +541,17 @@ pm_entry:
     mov ss, ax
     mov esp, 0x90000
     cld
-
+    
     call print_summary
     call ram_test
+
+    ; Copy the staged blob to its final address only AFTER ram_test.
+    ; ram_test scans usable memory starting at 1 MiB and would overwrite it.
+    mov esi, BLOB_BUF
+    mov edi, BLOB_ADDR
+    mov ecx, (BLOB_SECTORS * 512) / 4
+    rep movsd
+
     call update_cursor
 
     mov eax, BOOT_MAGIC
@@ -860,9 +905,6 @@ pat_pass:
     ret
 %endif
 
-; Console (VGA text at 0xB8000 + COM1). All preserve registers
-; except con_puts, which advances ESI.
-
 con_putc:
     pushad
     mov bl, al
@@ -1018,6 +1060,7 @@ s_nolm:         db ", 32-bit only", 13, 10, 0
 s_kinfo:        db "Kernel     : ", 0
 s_sectors:      db " sectors (", 0
 s_kb_close:     db " KB)", 13, 10, 0
+s_blob: db "Loading RAM disk.. ", 0
 
 s_t1:           db "usable", 0
 s_t2:           db "reserved", 0

@@ -93,6 +93,24 @@ void pmm_init(uint32_t mmap_addr, uint32_t mmap_count)
         set_used(p);
 }
 
+void pmm_reserve(uint32_t addr, uint32_t size)
+{
+    if (!size)
+        return;
+
+    uint64_t start = addr;
+    uint64_t end = start + size;
+    if (end > 0x100000000ULL)
+        end = 0x100000000ULL;
+
+    uint32_t first = (uint32_t)(start / PAGE_SIZE);
+    uint32_t last = (uint32_t)((end + PAGE_SIZE - 1) / PAGE_SIZE);
+    if (last > MAX_PAGES)
+        last = MAX_PAGES;
+    for (uint32_t p = first; p < last; p++)
+        set_used(p);
+}
+
 void* pmm_alloc_page(void)
 {
     for (uint32_t i = 0; i < BITMAP_WORDS; i++) {
